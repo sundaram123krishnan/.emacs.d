@@ -1,0 +1,574 @@
+
+(tool-bar-mode -1)
+(menu-bar-mode -1)
+(scroll-bar-mode -1)
+(require 'package)
+(add-to-list 'package-archives
+	     '("melpa" . "https://melpa.org/packages/") t)
+ 
+(package-initialize)
+(when (not package-archive-contents)
+  (package-refresh-contents))
+
+(defvar myPackages
+	'(better-defaults)
+	)
+
+(mapc #'(lambda (package)
+	  (unless (package-installed-p package)
+	    (package-install package)))
+	    myPackages)
+
+(custom-set-variables
+ '(display-line-numbers 'relative)
+ '(package-selected-packages
+   '(au-themes better-defaults diff-review evil
+	       evil-collection lsp-mode lsp-pyright lsp-ui magit
+	       rust-mode taxy-magit-section treemacs treemacs-evil
+	       vertico))
+ '(package-vc-selected-packages
+   '((au-themes :url "https://github.com/szymonwilczek/au-themes")
+     (diff-review :url "https://github.com/xiaoxinghu/diff-review"))))
+(custom-set-faces
+ ;; custom-set-faces was added by Custom.
+ ;; If you edit it by hand, you could mess it up, so be careful.
+ ;; Your init file should contain only one such instance.
+ ;; If there is more than one, they won't work right.
+ )
+
+
+(setq inhibit-startup-message t)
+
+(use-package evil
+  :ensure t
+  :init                                  
+  (setq evil-want-keybinding nil         
+        evil-want-C-u-scroll t           
+        evil-undo-system 'undo-redo
+        evil-insert-state-cursor 'box)   ; keep block cursor in insert mode
+  :config                                
+  (evil-mode 1))
+
+
+(use-package treemacs
+ :ensure t
+ :config
+  (evil-define-key 'normal 'global
+    (kbd ", n") #'treemacs-select-window
+    (kbd ", d") #'treemacs-select-directory
+    )
+)
+
+; lsp configuration
+(use-package lsp-pyright
+  :ensure t
+  :custom (lsp-pyright-langserver-command "basedpyright") ;; or basedpyright
+  :hook (python-mode . (lambda ()
+                          (require 'lsp-pyright)
+			  (prettify-symbols-mode 1)
+			  ))
+  )  ; or lsp-deferr
+
+(defun my/lsp-completion-styles ()
+  "In lsp buffers, complete only with lsp-mode's own `lsp-passthrough' style.
+Otherwise, when it finds nothing, emacs falls back to the global
+`completion-styles' (orderless, basic) and each fallback can send
+rust-analyzer another request and wait for it."
+  (if lsp-completion-mode
+      (setq-local completion-styles '(lsp-passthrough))
+    (kill-local-variable 'completion-styles)))
+
+(use-package lsp-mode
+  :ensure t
+  :custom
+  (lsp-completion-provider :none)   ; corfu shows lsp's completions; don't set up company
+  (lsp-use-plists t)                 ; must match LSP_USE_PLISTS in early-init.el
+  ;; rust-analyzer runs cargo with --locked: it never rewrites Cargo.lock
+  ;; (after adding a dep to Cargo.toml, run cargo build in a terminal once)
+  (lsp-rust-analyzer-cargo-extra-args ["--locked"])   ; cargo metadata, build scripts
+  (lsp-rust-analyzer-cargo-watch-args ["--locked"])   ; cargo check on save
+  :hook
+  (lsp-completion-mode . my/lsp-completion-styles)
+  :config
+  (setq lsp-inlay-hint-enable t)
+  ;; read up to 1MB from the server per chunk (default 64KB)
+  (setq read-process-output-max (* 1024 1024))
+  )
+
+;; snippet engine: lets lsp servers send completions with placeholders
+;; (fn args, postfix .match/.if, struct fields); no snippet collection needed
+(use-package yasnippet
+  :ensure t
+  :config
+  (yas-global-mode 1))
+
+;; completion popup while typing, fed by lsp (completion-at-point)
+(use-package corfu
+  :ensure t
+  :custom
+  (corfu-auto t)          ; pop up automatically while typing
+  ;; each popup asks rust-analyzer and emacs waits for the answer;
+  ;; 0.1s / 2 chars asked on almost every pause and caused the lag
+  (corfu-auto-delay 0.4)  ; after a 0.4s pause
+  (corfu-auto-prefix 3)   ; once 3 characters are typed
+  (corfu-cycle t)         ; wrap around at the end of the list  (corfu-popupinfo-delay '(0.3 . 0.1)) ; docs beside the popup for the selected item
+  :config
+  (global-corfu-mode 1)
+  (corfu-popupinfo-mode 1))
+
+(defun my/lsp-ui-peek-goto ()
+  "Open the selected peek result here if it is in this file, else in the other window."
+  (interactive)
+  (let ((file (plist-get (lsp-ui-peek--get-selection) :file)))
+    (if (and file buffer-file-name (file-equal-p file buffer-file-name))
+        (lsp-ui-peek--goto-xref)
+      (lsp-ui-peek--goto-xref-other-window))))
+
+(use-package lsp-ui
+  :ensure t
+  :custom
+  (lsp-ui-doc-show-with-cursor t)
+  (lsp-ui-sideline-show-diagnostics nil) ; flymake shows them on every line (below)
+  (lsp-ui-peek-always-show t)            ; popup even for one result, so RET below applies
+  :config
+  (evil-define-key 'normal lsp-ui-mode-map
+    (kbd "gd") #'lsp-ui-peek-find-definitions
+    (kbd "gr") #'lsp-ui-peek-find-references)
+  ;; in the peek popup: RET opens the result in this window when it is in the
+  ;; same file, else in the other window; M-RET always in this one
+  ;; (the popup uses a transient map, which sits above evil, so plain define-key works)
+  (define-key lsp-ui-peek-mode-map (kbd "RET") #'my/lsp-ui-peek-goto)
+  (define-key lsp-ui-peek-mode-map (kbd "M-RET") #'lsp-ui-peek--goto-xref))
+
+
+(use-package rust-mode
+  :ensure t
+  :hook (rust-mode .
+		   (lambda () (setq indent-tabs-mode 1) (prettify-symbols-mode 1)  (lsp) )
+		   )
+  :custom
+  ;; format with the 2024 style, same as cargo fmt for edition 2024 crates
+  (rust-rustfmt-switches '("--edition" "2024"))
+  :config
+  (setq rust-format-on-save 1)
+  )
+
+;; keep file~ backups in one folder instead of next to every file
+(setq backup-directory-alist
+      `(("." . ,(expand-file-name "backups" user-emacs-directory))))
+
+;; flymake diagnostics list: open with ", e", shown in a bottom side window
+(add-to-list 'display-buffer-alist
+             '("\\*Flymake diagnostics"
+               (display-buffer-in-side-window)
+               (side . bottom)
+               (window-height . 0.4)))
+
+(defun my/toggle-flymake-diagnostics ()
+  "Close the flymake diagnostics panel if it is open, otherwise open it."
+  (interactive)
+  (let ((wins (seq-filter (lambda (w)
+                            (string-prefix-p "*Flymake diagnostics"
+                                             (buffer-name (window-buffer w))))
+                          (window-list))))
+    (if wins
+        (mapc #'delete-window wins)
+      (flymake-show-buffer-diagnostics))))
+
+(evil-define-key 'normal 'global
+  (kbd ", e") #'my/toggle-flymake-diagnostics)
+
+;; show every error/warning message at the end of its line, always,
+;; without moving the cursor onto it (built into flymake since Emacs 30)
+(use-package flymake
+  :custom
+  (flymake-show-diagnostics-at-end-of-line t))
+
+
+(use-package treemacs-evil
+  :ensure t
+  :after (treemacs evil))
+
+(use-package evil-collection
+  :ensure t
+  :after evil
+  :config
+  (evil-collection-init))
+
+;; completion: vertical list (vertico), any-order matching (orderless),
+;; shown in a floating box at the frame centre (vertico-posframe)
+(use-package vertico
+  :ensure t
+  :config
+  (vertico-mode 1))
+
+(use-package orderless
+  :ensure t
+  :custom
+  (completion-styles '(orderless basic)))
+
+(use-package vertico-posframe
+  :ensure t
+  :after vertico
+  :config
+  (vertico-posframe-mode 1))
+
+(defun my/treemacs-dir ()
+  "The directory shown in treemacs, or nil."
+  (let ((tp (and (fboundp 'treemacs-current-workspace)
+                 (car (treemacs-workspace->projects (treemacs-current-workspace))))))
+    (and tp (file-name-as-directory (treemacs-project->path tp)))))
+
+(defun my/find-file-under (dir)
+  "Fuzzy-find a file anywhere under DIR (respects .gitignore inside git)."
+  (let* ((dir (file-name-as-directory (expand-file-name dir)))
+         (pr (or (project-current nil dir) (cons 'transient dir))))
+    (project-find-file-in nil (list dir) pr)))
+
+(defun my/leave-side-window ()
+  "If treemacs or another side window is selected, select the last editing window.
+Files picked afterwards then open there and keep the focus."
+  (when (or (window-dedicated-p) (window-parameter nil 'window-side))
+    (when-let* ((w (get-mru-window nil nil t)))
+      (select-window w))))
+
+(defun my/in-side-window-p ()
+  "Non-nil when the selected window is treemacs or another side window."
+  (or (window-dedicated-p) (window-parameter nil 'window-side)))
+
+(defun my/buffer-project-root ()
+  "Root of the current buffer's project, or nil."
+  (when-let* ((pr (project-current nil)))
+    (project-root pr)))
+
+(defun my/find-file ()
+  "Fuzzy-find a file.
+From an editing buffer: under that buffer's project.
+From treemacs (or when the buffer has no project): under the treemacs directory."
+  (interactive)
+  (let* ((from-side (my/in-side-window-p))
+         (_ (my/leave-side-window))
+         (dir (or (and (not from-side) (my/buffer-project-root))
+                  (my/treemacs-dir)
+                  (my/buffer-project-root))))
+    (if dir
+        (my/find-file-under dir)
+      (project-find-file))))
+
+(defun my/find-file-in-other-dir (dir)
+  "Pick any directory, then fuzzy-find a file under it.
+The prompt starts at the current buffer's folder, or at the treemacs
+directory when called from treemacs."
+  (interactive
+   (let* ((from-side (my/in-side-window-p))
+          (_ (my/leave-side-window))
+          (start (if from-side (my/treemacs-dir) default-directory)))
+     (list (read-directory-name "Find in directory: " start))))
+  (my/find-file-under dir))
+
+;; ", f" finds a file in the project of the buffer you are editing
+;;       (from treemacs: under the treemacs directory, ", d" to change it)
+;; ", g" asks for a directory first, starting at the current buffer's folder
+(evil-define-key 'normal 'global
+  (kbd ", f") #'my/find-file
+  (kbd ", g") #'my/find-file-in-other-dir)
+
+;; ":q" (also ":wq", "ZZ") in the last editing window doesn't quit emacs:
+;; it closes the file and shows the next open file, or *scratch* when no file
+;; is left; ":q" in that *scratch* quits emacs as before
+(defun my/file-buffers ()
+  "Buffers visiting a file, most recently used first."
+  (seq-filter #'buffer-file-name (buffer-list)))
+
+(defun my/quit-keep-scratch (quit &optional force)
+  "Around advice for `evil-quit'.  FORCE is the ! of :q!."
+  (let ((last-window (and (not (window-parameter nil 'window-side))
+                          (eq (selected-window) (window-main-window)))))
+    (if (or (not last-window)
+            (bound-and-true-p server-buffer-clients)    ; emacsclient: finish as usual
+            (and (equal (buffer-name) "*scratch*")
+                 (not (delq (current-buffer) (my/file-buffers)))))
+        (funcall quit force)
+      (when (if (buffer-file-name)
+                (progn (when force (set-buffer-modified-p nil))
+                       (kill-buffer))          ; nil if you cancel the save prompt
+              (bury-buffer)
+              t)
+        (switch-to-buffer (or (car (delq (current-buffer) (my/file-buffers)))
+                              (car (my/file-buffers))
+                              (get-scratch-buffer-create)))))))
+
+(advice-add 'evil-quit :around #'my/quit-keep-scratch)
+
+;; Ctrl+Shift+P runs a command by name, like the VS Code command palette
+(global-set-key (kbd "C-S-p") #'execute-extended-command)
+
+;; H / L (normal mode) move to the window on the left / right
+(evil-define-key '(normal motion) 'global
+  (kbd "H") #'windmove-left
+  (kbd "L") #'windmove-right
+  (kbd "K") #'windmove-up
+  (kbd "J") #'windmove-down)
+
+
+;; search: ", s" in this file, ", x" across the whole project (ripgrep),
+;; both live in the floating vertico box with a preview as you move
+(use-package consult
+  :ensure t)
+
+(defun my/search-project ()
+  "Live ripgrep search across the project of the buffer you are editing."
+  (interactive)
+  (my/leave-side-window)
+  (consult-ripgrep))
+
+(evil-define-key 'normal 'global
+  (kbd ", s") #'consult-line
+  (kbd ", x") #'my/search-project)
+
+(defun my/diff-review-pick-base ()
+  "Ask which branch a new review compares against.
+Lists local and remote branches; the default is dev when the repo has
+one, else the repo's default branch (origin/HEAD, main or master)."
+  (let* ((branches (process-lines "git" "for-each-ref" "--format=%(refname:short)"
+                                  "refs/heads" "refs/remotes"))
+         (branches (seq-remove (lambda (b) (string-suffix-p "/HEAD" b)) branches))
+         (default (if (member "dev" branches) "dev" (diff-review-default-branch))))
+    (completing-read (format "Review against (default %s): " default)
+                     branches nil nil nil nil default)))
+
+(defun my/diff-review-branch (branch)
+  "Review BRANCH, picked from all local branches (default: the current one).
+`diff-review-branch' only lists branches other worktrees have checked out."
+  (interactive
+   (let ((current (car (process-lines "git" "branch" "--show-current"))))
+     (list (completing-read (format "Review branch (default %s): " current)
+                            (process-lines "git" "for-each-ref"
+                                           "--format=%(refname:short)" "refs/heads")
+                            nil nil nil nil current))))
+  (diff-review-branch branch))
+
+(defun my/diff-review-worktree ()
+  "Review this worktree's uncommitted changes (and its commits) against a base.
+`diff-review-branch' only sees commits.  The review file is
+review/worktree/BRANCH.json in the git directory; delete it to pick a new base."
+  (interactive)
+  (let* ((root (diff-review--root-here))
+         (branch (car (process-lines "git" "branch" "--show-current"))))
+    (diff-review-find-file
+     (expand-file-name (concat "review/worktree/" branch ".json")
+                       (diff-review--common-dir root))
+     root)))
+
+;; review a branch like a PR page; the base is asked for each new review
+;; (an existing review keeps the base in its JSON, C-c C-c to edit it)
+(use-package diff-review
+  :vc (:url "https://github.com/xiaoxinghu/diff-review" :rev :newest)
+  :custom
+  (diff-review-default-base #'my/diff-review-pick-base)
+  :config
+  ;; ]c / [c: next / previous hunk in a file under review, as in vim's diff mode
+  (evil-define-key 'normal diff-review-file-mode-map
+    (kbd "]c") #'diff-review-next-hunk
+    (kbd "[c") #'diff-review-previous-hunk))
+
+;; terminal inside emacs, in panels like VS Code: one at the bottom, one on the right.
+;; ", t" shows/hides all terminals (starts one at the bottom if none),
+;; ", T" adds a terminal to the panel you are in (bottom: to the right of
+;;       the others, right panel: below them); sizes stay equal,
+;; ", R" adds a terminal to the right panel,
+;; ", m" moves the current terminal to the other panel,
+;; ", z" lets the current terminal fill its panel (again: show all),
+;; ", =" / ", -" make the panel you are in bigger / smaller.
+;; evil-collection starts it in insert state; Esc goes to evil,
+;; C-c C-z toggles sending Esc to the program instead (for vim, htop)
+(use-package eat
+  :ensure t
+  :custom
+  (eat-kill-buffer-on-exit t)   ; close the buffer when the shell exits
+  :config
+  ;; eshell can run full-screen programs through eat too
+  (eat-eshell-mode 1))
+
+(defvar-local my/eat-side nil
+  "Panel this terminal lives in: bottom or right.")
+(put 'my/eat-side 'permanent-local t)
+
+(defvar my/eat-new-side 'bottom
+  "Panel for the next terminal that is started.")
+
+(defvar my/eat-panel-height 0.3
+  "Bottom panel height: a fraction of the frame (0.3) or a number of lines (15).
+The resize keys update it, so the panel reopens at the size you left it.")
+
+(defvar my/eat-panel-width 0.4
+  "Right panel width: a fraction of the frame or a number of columns.")
+
+(defun my/eat-buffer-p (buffer)
+  (string-prefix-p "*eat*" (buffer-name (get-buffer buffer))))
+
+(defun my/eat-buffers ()
+  "Terminal buffers in the order they were started."
+  (sort (seq-filter #'my/eat-buffer-p (buffer-list))
+        (lambda (a b) (string< (buffer-name a) (buffer-name b)))))
+
+(defun my/eat-panel-windows (&optional side)
+  "Terminal windows in the SIDE panel (any panel if nil), in slot order."
+  (sort (seq-filter (lambda (w)
+                      (let ((ws (window-parameter w 'window-side)))
+                        (and (my/eat-buffer-p (window-buffer w))
+                             (memq ws '(bottom right))
+                             (or (null side) (eq ws side)))))
+                    (window-list))
+        (lambda (a b) (< (window-parameter a 'window-slot)
+                         (window-parameter b 'window-slot)))))
+
+(defun my/eat-current-side ()
+  "Panel of the selected window, or nil when it is not a terminal panel."
+  (and (memq (selected-window) (my/eat-panel-windows))
+       (window-parameter nil 'window-side)))
+
+(defun my/eat-balance-panel ()
+  "Give every terminal in each panel the same size."
+  (dolist (side '(bottom right))
+    (let ((wins (my/eat-panel-windows side)))
+      (when (cdr wins)
+        (balance-windows (window-parent (car wins)))))))
+
+(defun my/eat-panel-resize (n)
+  "Make the panel you are in N lines/columns bigger (negative: smaller).
+Outside a terminal it resizes the bottom panel, or the right one if only it is open."
+  (let* ((side (or (my/eat-current-side)
+                   (and (my/eat-panel-windows 'bottom) 'bottom)
+                   (and (my/eat-panel-windows 'right) 'right)))
+         (win (car (my/eat-panel-windows side))))
+    (cond ((not win) (message "No terminal panel is open"))
+          ((eq side 'bottom)
+           (window-resize win n)
+           (setq my/eat-panel-height (window-total-height win)))
+          (t
+           (window-resize win n t)
+           (setq my/eat-panel-width (window-total-width win))))))
+
+(defun my/eat-panel-taller ()
+  "Make the terminal panel you are in 5 lines/columns bigger."
+  (interactive)
+  (my/eat-panel-resize 5))
+
+(defun my/eat-panel-shorter ()
+  "Make the terminal panel you are in 5 lines/columns smaller."
+  (interactive)
+  (my/eat-panel-resize -5))
+
+(defun my/eat-display-in-panel (buffer alist)
+  "display-buffer action: show BUFFER in its panel, after the terminals there."
+  (let* ((side (with-current-buffer buffer
+                 (or my/eat-side (setq my/eat-side my/eat-new-side))))
+         (wins (my/eat-panel-windows side))
+         (slot (if wins
+                   (1+ (window-parameter (car (last wins)) 'window-slot))
+                 0))
+         (size (if (eq side 'bottom)
+                   `(window-height . ,my/eat-panel-height)
+                 `(window-width . ,my/eat-panel-width)))
+         (win (display-buffer-in-side-window
+               buffer (append `((side . ,side) (slot . ,slot) ,size) alist))))
+    (my/eat-balance-panel)
+    win))
+
+;; every *eat* buffer goes to its panel (reuse its window if already shown)
+(add-to-list 'display-buffer-alist
+             `(,(lambda (buf _) (my/eat-buffer-p buf))
+               (display-buffer-reuse-window my/eat-display-in-panel)))
+
+(defun my/eat-new-in (side)
+  "Start a new terminal in the SIDE panel.
+Same as C-u M-x eat; C-u itself scrolls in evil normal state."
+  (let ((my/eat-new-side side))
+    (eat nil '(4)))
+  (evil-insert-state))
+
+(defun my/eat-new ()
+  "Start a new terminal in the panel you are in (bottom when not in one)."
+  (interactive)
+  (my/eat-new-in (or (my/eat-current-side) 'bottom)))
+
+(defun my/eat-new-right ()
+  "Start a new terminal in the right panel."
+  (interactive)
+  (my/eat-new-in 'right))
+
+(defun my/eat-move ()
+  "Move the current terminal to the other panel (bottom <-> right)."
+  (interactive)
+  (let ((side (my/eat-current-side))
+        (buf (current-buffer)))
+    (if (not side)
+        (message "Move into a terminal in a panel first")
+      (setq my/eat-side (if (eq side 'bottom) 'right 'bottom))
+      (delete-window)
+      (select-window (display-buffer buf))
+      (evil-insert-state))))
+
+(defun my/eat-toggle ()
+  "Hide all terminal panels if any is shown; otherwise show every terminal.
+Starts one if none is running.  Opening always lands in insert state."
+  (interactive)
+  (let ((wins (my/eat-panel-windows))
+        (bufs (my/eat-buffers)))
+    (cond (wins (mapc #'delete-window wins))
+          (bufs (mapc #'display-buffer bufs)
+                (select-window (car (my/eat-panel-windows)))
+                (evil-insert-state))
+          (t (let ((my/eat-new-side 'bottom)) (eat))
+             (evil-insert-state)))))
+
+(defun my/eat-zoom ()
+  "Let the current terminal fill its panel; run again to bring back the rest.
+The other terminals keep running while hidden."
+  (interactive)
+  (let* ((side (my/eat-current-side))
+         (win (selected-window))
+         (wins (my/eat-panel-windows side)))
+    (cond ((not side)
+           (message "Move into a terminal in a panel first"))
+          ((cdr wins)                     ; several shown: zoom this one
+           (mapc #'delete-window (delq win wins)))
+          (t                              ; zoomed: show the panel's others again, in order
+           (let ((buf (current-buffer)))
+             (delete-window win)
+             (dolist (b (my/eat-buffers))
+               (when (eq (buffer-local-value 'my/eat-side b) side)
+                 (display-buffer b)))
+             (select-window (get-buffer-window buf)))))
+    (when (my/eat-buffer-p (current-buffer))
+      (evil-insert-state))))
+
+;; when a shell exits and its window closes, re-even the rest
+(add-hook 'window-configuration-change-hook #'my/eat-balance-panel)
+
+(evil-define-key 'normal 'global
+  (kbd ", t") #'my/eat-toggle
+  (kbd ", T") #'my/eat-new
+  (kbd ", R") #'my/eat-new-right
+  (kbd ", m") #'my/eat-move
+  (kbd ", z") #'my/eat-zoom
+  (kbd ", =") #'my/eat-panel-taller
+  (kbd ", -") #'my/eat-panel-shorter)
+
+;; markdown: .md files open in GitHub-flavoured markdown mode,
+;; code blocks coloured like their language
+(use-package markdown-mode
+  :ensure t
+  :mode ("\\.md\\'" . gfm-mode)
+  :custom
+  (markdown-fontify-code-blocks-natively t))
+
+(use-package au-themes
+  :vc (:url "https://github.com/szymonwilczek/au-themes" :rev :newest)
+  :config
+  (load-theme 'au-pluvia-night t)
+  )
+
+;; Transparent background (text stays opaque)
+(add-to-list 'default-frame-alist '(alpha-background . 75))
