@@ -572,3 +572,6 @@ The other terminals keep running while hidden."
 
 ;; Transparent background (text stays opaque)
 (add-to-list 'default-frame-alist '(alpha-background . 75))
+
+;; tells minimal-emacs.d early-init.el that init.el loaded fully
+(setq minimal-emacs--success t)
