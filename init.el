@@ -1,3 +1,7 @@
+;; also set in pre-early-init.el, but neomacs (0.0.22) skips early-init.el,
+;; so set it here too: it must exist before lsp-mode loads
+(setenv "LSP_USE_PLISTS" "true")
+
 
 (tool-bar-mode -1)
 (menu-bar-mode -1)
@@ -113,6 +117,9 @@ rust-analyzer another request and wait for it."
   (corfu-auto-prefix 3)   ; once 3 characters are typed
   (corfu-cycle t)         ; wrap around at the end of the list  (corfu-popupinfo-delay '(0.3 . 0.1)) ; docs beside the popup for the selected item
   :config
+  ;; popups are child frames: without this they inherit the frame's
+  ;; alpha-background (75) and the code behind shows through
+  (add-to-list 'corfu--frame-parameters '(alpha-background . 100))
   (global-corfu-mode 1)
   (corfu-popupinfo-mode 1))
 
@@ -187,7 +194,12 @@ rust-analyzer another request and wait for it."
 
 (use-package treemacs-evil
   :ensure t
-  :after (treemacs evil))
+  :after (treemacs evil)
+  :config
+  ;; "w" opens treemacs' set-width prompt; never wanted, unbind it
+  ;; (treemacs-mode-map binds it too, for when evil isn't active)
+  (define-key evil-treemacs-state-map (kbd "w") nil)
+  (define-key treemacs-mode-map (kbd "w") nil))
 
 (use-package evil-collection
   :ensure t
@@ -556,13 +568,111 @@ The other terminals keep running while hidden."
   (kbd ", =") #'my/eat-panel-taller
   (kbd ", -") #'my/eat-panel-shorter)
 
-;; markdown: .md files open in GitHub-flavoured markdown mode,
-;; code blocks coloured like their language
-(use-package markdown-mode
-  :ensure t
-  :mode ("\\.md\\'" . gfm-mode)
-  :custom
-  (markdown-fontify-code-blocks-natively t))
+;; markdown: .md files open as plain text (no markdown-mode editing view);
+;; ", b" shows the rendered page on the right, refreshed on every save,
+;; and ", b" again or ":q" in the preview closes it.
+;; (markdown-mode stays installed only because lsp-mode requires it)
+(define-derived-mode my/md-mode text-mode "MD"
+  "Plain-text editing for markdown files, with a rendered preview on , b.")
+(add-to-list 'auto-mode-alist '("\\.md\\'" . my/md-mode))
+
+(defvar my/md-to-html
+  "import sys;from markdown_it import MarkdownIt;sys.stdout.write(MarkdownIt('commonmark').enable(['table','strikethrough']).render(sys.stdin.read()))"
+  "Python code turning markdown on stdin into HTML on stdout (markdown-it-py).")
+
+(defvar-local my/md-preview nil "This markdown buffer's preview buffer.")
+(defvar-local my/md-source nil "The markdown buffer this preview shows.")
+
+(define-derived-mode my/md-preview-mode special-mode "MD-Preview"
+  "Read-only rendered view of a markdown buffer.")
+
+(defun my/md-render ()
+  "Convert this buffer to HTML and draw it into its preview buffer."
+  (require 'shr)
+  (let* ((src (current-buffer))
+         (dir default-directory)
+         (dom (with-temp-buffer
+                (insert-buffer-substring src)
+                (unless (eql 0 (call-process-region (point-min) (point-max) "python3"
+                                                    t t nil "-c" my/md-to-html))
+                  (error "markdown to html failed: %s" (buffer-string)))
+                (libxml-parse-html-region (point-min) (point-max))))
+         (buf (if (buffer-live-p my/md-preview) my/md-preview
+                (with-current-buffer (get-buffer-create
+                                      (format "*preview %s*" (buffer-name)))
+                  (my/md-preview-mode)
+                  (setq my/md-source src)
+                  (current-buffer))))
+         ;; keep the reading position of the window showing the preview
+         (win (get-buffer-window buf))
+         (start (and win (window-start win)))
+         (pt (with-current-buffer buf (point))))
+    (setq my/md-preview buf)
+    (with-current-buffer buf
+      (let ((inhibit-read-only t)
+            (shr-base (shr-parse-base (concat "file://" dir)))) ; relative images
+        (erase-buffer)
+        (shr-insert-document dom)
+        (goto-char (min pt (point-max)))))
+    (when win
+      (set-window-start win (min start (with-current-buffer buf (point-max))))
+      (set-window-point win (with-current-buffer buf (point))))
+    buf))
+
+(defun my/md-refresh ()
+  "after-save-hook: re-render when the preview is open."
+  (when (buffer-live-p my/md-preview)
+    (my/md-render)))
+
+(defun my/md-preview-close (src)
+  "Close SRC's preview: kill its buffer and the window showing it."
+  (with-current-buffer src
+    (when (buffer-live-p my/md-preview)
+      (dolist (w (get-buffer-window-list my/md-preview nil t))
+        (unless (one-window-p) (delete-window w)))
+      (kill-buffer my/md-preview))
+    (setq my/md-preview nil)))
+
+(defun my/md-preview-toggle ()
+  "Open the rendered preview on the right, or close it if it is open."
+  (interactive)
+  (if (buffer-live-p my/md-preview)
+      (my/md-preview-close (current-buffer))
+    (let ((buf (my/md-render)))
+      (set-window-buffer (split-window-right) buf))))
+
+(add-hook 'my/md-mode-hook
+          (lambda ()
+            (add-hook 'after-save-hook #'my/md-refresh nil t)
+            ;; killing the markdown buffer takes its preview with it
+            (add-hook 'kill-buffer-hook
+                      (lambda () (my/md-preview-close (current-buffer))) nil t)))
+
+(evil-define-key 'normal my/md-mode-map (kbd ", b") #'my/md-preview-toggle)
+
+;; ":q" in the preview closes it the same way ", b" does
+(defun my/quit-md-preview (quit &optional force)
+  "Around advice for `evil-quit'.  FORCE is the ! of :q!."
+  (if (not (and (derived-mode-p 'my/md-preview-mode) (buffer-live-p my/md-source)))
+      (funcall quit force)
+    (let ((src my/md-source))
+      (my/md-preview-close src)
+      (when-let* ((w (get-buffer-window src)))
+        (select-window w)))))
+
+(advice-add 'evil-quit :around #'my/quit-md-preview)
+
+;; eww: evil-collection binds H / L to back / forward, which hides the
+;; global H / L window moves; put them back
+;; (runs after evil-collection has set up eww's keys, so ours win)
+(add-hook 'evil-collection-setup-hook
+          (lambda (mode _keymaps)
+            (when (eq mode 'eww)
+              (evil-define-key '(normal motion) eww-mode-map
+                (kbd "H") #'windmove-left
+                (kbd "L") #'windmove-right))))
+;; HTML (the preview, eww) in the editor's monospace font, not variable-pitch
+(setopt shr-use-fonts nil)
 
 (use-package au-themes
   :vc (:url "https://github.com/szymonwilczek/au-themes" :rev :newest)
