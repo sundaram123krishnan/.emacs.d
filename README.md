@@ -27,5 +27,6 @@ Packages that I use:
 - markdown-mode
 - diff-review
 - au-themes
+- diff-hl
 
 Huge thanks to [@eval-exec](https://github.com/eval-exec) for maintaining such an awesome project.

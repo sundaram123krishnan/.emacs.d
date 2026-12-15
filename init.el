@@ -379,10 +379,31 @@ review/worktree/BRANCH.json in the git directory; delete it to pick a new base."
   :custom
   (diff-review-default-base #'my/diff-review-pick-base)
   :config
-  ;; ]c / [c: next / previous hunk in a file under review, as in vim's diff mode
+  ;; ", c" / ", v": next / previous hunk in a file under review
   (evil-define-key 'normal diff-review-file-mode-map
-    (kbd "]c") #'diff-review-next-hunk
-    (kbd "[c") #'diff-review-previous-hunk))
+    (kbd ", c") #'diff-review-next-hunk
+    (kbd ", v") #'diff-review-previous-hunk))
+
+;; mark added / changed / deleted lines (since the last commit) in the fringe,
+;; in every file tracked by git
+(use-package diff-hl
+  :ensure t
+  :demand t                    ; :hook alone would delay loading it
+  :hook (magit-post-refresh . diff-hl-magit-post-refresh) ; update after a commit in magit
+  :custom
+  (diff-hl-draw-borders nil)
+  (diff-hl-fringe-bmp-function (lambda (_type _pos) 'my/diff-hl-bar))
+  :config
+  ;; a solid bar 3 pixels wide, repeated down the whole line (a wider bitmap
+  ;; shows as a black strip in neomacs with a transparent frame)
+  (when (fboundp 'define-fringe-bitmap)
+    (define-fringe-bitmap 'my/diff-hl-bar [#b111] nil 3 '(center t)))
+  (global-diff-hl-mode 1)
+  (diff-hl-flydiff-mode 1)    ; update while typing, not only on save
+  ;; ", c" / ", v": next / previous change
+  (evil-define-key 'normal 'global
+    (kbd ", c") #'diff-hl-next-hunk
+    (kbd ", v") #'diff-hl-previous-hunk))
 
 ;; terminal inside emacs, in panels like VS Code: one at the bottom, one on the right.
 ;; ", t" shows/hides all terminals (starts one at the bottom if none),
@@ -392,6 +413,7 @@ review/worktree/BRANCH.json in the git directory; delete it to pick a new base."
 ;; ", m" moves the current terminal to the other panel,
 ;; ", z" lets the current terminal fill its panel (again: show all),
 ;; ", =" / ", -" make the panel you are in bigger / smaller.
+;; new terminals start in the treemacs directory when treemacs is open.
 ;; evil-collection starts it in insert state; Esc goes to evil,
 ;; C-c C-z toggles sending Esc to the program instead (for vim, htop)
 (use-package eat
@@ -493,10 +515,19 @@ Outside a terminal it resizes the bottom panel, or the right one if only it is o
              `(,(lambda (buf _) (my/eat-buffer-p buf))
                (display-buffer-reuse-window my/eat-display-in-panel)))
 
+(defun my/eat-start-dir ()
+  "Directory for a new terminal: the treemacs one if treemacs is open.
+A hidden treemacs counts too; without one it is the current buffer's folder."
+  (let ((dir (and (fboundp 'treemacs-get-local-buffer)
+                  (treemacs-get-local-buffer)
+                  (my/treemacs-dir))))
+    (if (and dir (file-directory-p dir)) dir default-directory)))
+
 (defun my/eat-new-in (side)
   "Start a new terminal in the SIDE panel.
 Same as C-u M-x eat; C-u itself scrolls in evil normal state."
-  (let ((my/eat-new-side side))
+  (let ((my/eat-new-side side)
+        (default-directory (my/eat-start-dir)))
     (eat nil '(4)))
   (evil-insert-state))
 
@@ -532,7 +563,9 @@ Starts one if none is running.  Opening always lands in insert state."
           (bufs (mapc #'display-buffer bufs)
                 (select-window (car (my/eat-panel-windows)))
                 (evil-insert-state))
-          (t (let ((my/eat-new-side 'bottom)) (eat))
+          (t (let ((my/eat-new-side 'bottom)
+                   (default-directory (my/eat-start-dir)))
+               (eat))
              (evil-insert-state)))))
 
 (defun my/eat-zoom ()
@@ -678,6 +711,14 @@ The other terminals keep running while hidden."
   :vc (:url "https://github.com/szymonwilczek/au-themes" :rev :newest)
   :config
   (load-theme 'au-pluvia-night t)
+  ;; diff-hl bars: the theme paints them with very dark backgrounds, so use
+  ;; bright colours.  Set here, after load-theme, because in neomacs (0.0.22)
+  ;; the theme wins over :custom-face
+  (dolist (c '((diff-hl-insert . "#4fc47f")
+               (diff-hl-change . "#4aa8e8")
+               (diff-hl-delete . "#f0625d")))
+    (set-face-attribute (car c) nil
+                        :foreground (cdr c) :background 'unspecified))
   )
 
 ;; Transparent background (text stays opaque)
