@@ -192,6 +192,16 @@ rust-analyzer another request and wait for it."
   (flymake-show-diagnostics-at-end-of-line t))
 
 
+(use-package treemacs-nerd-icons
+  :ensure t
+  :after treemacs
+  :custom-face
+  ;; folders + chevrons share this face (grey by default)
+  (treemacs-nerd-icons-file-face ((t (:foreground "#7aa2f7"))))
+  (treemacs-nerd-icons-root-face ((t (:foreground "#e0af68"))))
+  :config
+  (treemacs-load-theme "nerd-icons"))
+
 (use-package treemacs-evil
   :ensure t
   :after (treemacs evil)

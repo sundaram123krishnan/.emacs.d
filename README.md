@@ -28,5 +28,6 @@ Packages that I use:
 - diff-review
 - au-themes
 - diff-hl
+- treemacs-nerd-icons
 
 Huge thanks to [@eval-exec](https://github.com/eval-exec) for maintaining such an awesome project.
