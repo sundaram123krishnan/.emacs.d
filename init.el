@@ -232,6 +232,15 @@ rust-analyzer another request and wait for it."
 (use-package vertico-posframe
   :ensure t
   :after vertico
+  :custom
+  ;; child frame: opaque, like the corfu popup (else it inherits alpha 75)
+  (vertico-posframe-parameters '((alpha-background . 100)))
+  ;; default size is 62% of the frame wide and vertico-count + 1 rows tall
+  (vertico-count 15)
+  (vertico-posframe-size-function
+   (lambda (_buffer)
+     (list :min-width (round (* (frame-width) 0.8))
+           :min-height (1+ vertico-count))))
   :config
   (vertico-posframe-mode 1))
 
@@ -414,6 +423,151 @@ review/worktree/BRANCH.json in the git directory; delete it to pick a new base."
   (evil-define-key 'normal 'global
     (kbd ", c") #'diff-hl-next-hunk
     (kbd ", v") #'diff-hl-previous-hunk))
+
+;; inline git blame on the current line, like Zed: after a short pause (not in
+;; insert state), "author, 3 days ago • commit summary" shows dimmed at the end
+;; of the line.  Unsaved edits count (the buffer is sent to git, not the file).
+;; Skipped on lines that show a flymake diagnostic.  ", B" toggles it.
+(defface my/blame-face '((t :inherit shadow :slant italic))
+  "Face for the inline git blame text.")
+
+(defvar my/blame-delay 0.6 "Idle seconds before the blame shows.")
+(defvar my/blame--overlay nil)
+(defvar my/blame--tick nil)
+(defvar my/blame--timer nil)
+(defvar my/blame--process nil)
+(defvar my/blame--user 'unset)
+(defvar-local my/blame--root-cache nil)
+
+(defun my/blame--root ()
+  (unless my/blame--root-cache
+    (setq my/blame--root-cache
+          (or (locate-dominating-file buffer-file-name ".git") 'none)))
+  (and (stringp my/blame--root-cache) my/blame--root-cache))
+
+(defun my/blame--wanted-p ()
+  (and buffer-file-name
+       (not (file-remote-p buffer-file-name))
+       (not (memq (bound-and-true-p evil-state) '(insert replace)))
+       (not (and (bound-and-true-p flymake-mode)
+                 (flymake-diagnostics (line-beginning-position)
+                                      (line-end-position))))
+       (my/blame--root)))
+
+(defun my/blame--clear ()
+  (when (overlayp my/blame--overlay) (delete-overlay my/blame--overlay))
+  (setq my/blame--overlay nil)
+  (when (process-live-p my/blame--process) (delete-process my/blame--process)))
+
+(defun my/blame--ago (time)
+  (let ((s (float-time (time-subtract nil time))))
+    (if (< s 60)
+        "just now"
+      (let* ((u (seq-find (lambda (u) (>= s (car u)))
+                          '((31536000 . "year") (2592000 . "month")
+                            (604800 . "week") (86400 . "day")
+                            (3600 . "hour") (60 . "minute"))))
+             (n (floor s (car u))))
+        (format "%d %s%s ago" n (cdr u) (if (= n 1) "" "s"))))))
+
+(defun my/blame--format (out)
+  "Turn `git blame --porcelain' OUT for one line into the text to show."
+  (let (sha author time summary)
+    (dolist (l (split-string out "\n"))
+      (cond ((and (null sha) (string-match "\\`\\([0-9a-f]\\{40,64\\}\\) " l))
+             (setq sha (match-string 1 l)))
+            ((string-prefix-p "author " l) (setq author (substring l 7)))
+            ((string-prefix-p "author-time " l)
+             (setq time (string-to-number (substring l 12))))
+            ((string-prefix-p "summary " l) (setq summary (substring l 8)))))
+    (when (eq my/blame--user 'unset)
+      (setq my/blame--user (car (ignore-errors
+                                  (process-lines "git" "config" "user.name")))))
+    (cond ((null sha) nil)
+          ((string-match-p "\\`0+\\'" sha) "You, uncommitted changes")
+          (t (format "%s, %s • %s"
+                     (if (equal author my/blame--user) "You" author)
+                     (my/blame--ago time) summary)))))
+
+(defun my/blame--show (buf win line tick out)
+  (when (and (buffer-live-p buf) (eq win (selected-window))
+             (eq buf (window-buffer win)))
+    (with-current-buffer buf
+      (when-let* (((= tick (buffer-chars-modified-tick)))
+                  ((= line (line-number-at-pos)))
+                  ((my/blame--wanted-p))
+                  (text (my/blame--format out)))
+        (my/blame--clear)
+        (let* ((eol (line-end-position))
+               (ov (make-overlay eol eol nil t t)))
+          (overlay-put ov 'window win)
+          ;; 'cursor keeps the cursor before the text on an empty line
+          (overlay-put ov 'after-string
+                       (concat (propertize "    " 'cursor t)
+                               (propertize text 'face 'my/blame-face)))
+          (setq my/blame--overlay ov
+                my/blame--tick tick))))))
+
+(defun my/blame--filter (p s)
+  (process-put p 'out (concat (process-get p 'out) s)))
+
+(defun my/blame--sentinel (p _event)
+  (when (and (eq (process-status p) 'exit) (zerop (process-exit-status p)))
+    (apply #'my/blame--show
+           (append (process-get p 'args) (list (process-get p 'out))))))
+
+(defun my/blame--request (buf)
+  (when (and (buffer-live-p buf) (eq buf (window-buffer (selected-window))))
+    (with-current-buffer buf
+      (when (my/blame--wanted-p)
+        ;; no closures: init.el has no lexical-binding, so the request's
+        ;; details ride on the process itself
+        (let ((default-directory (my/blame--root))
+              (line (line-number-at-pos)))
+          (when (process-live-p my/blame--process)
+            (delete-process my/blame--process))
+          (setq my/blame--process
+                (make-process
+                 :name "inline-blame" :noquery t
+                 :connection-type 'pipe :coding 'utf-8
+                 :command (list "git" "blame" "--porcelain"
+                                "-L" (format "%d,%d" line line)
+                                "--contents" "-" "--" buffer-file-name)
+                 :filter #'my/blame--filter
+                 :sentinel #'my/blame--sentinel))
+          (process-put my/blame--process 'args
+                       (list buf (selected-window) line
+                             (buffer-chars-modified-tick)))
+          (process-put my/blame--process 'out "")
+          (save-restriction
+            (widen)
+            (process-send-region my/blame--process (point-min) (point-max)))
+          (process-send-eof my/blame--process))))))
+
+(defun my/blame--post-command ()
+  (when (timerp my/blame--timer) (cancel-timer my/blame--timer))
+  (let ((ov my/blame--overlay))
+    ;; keep the blame while still on the same unchanged line
+    (unless (and ov (eq (overlay-buffer ov) (current-buffer))
+                 (eq (overlay-get ov 'window) (selected-window))
+                 (= (overlay-start ov) (line-end-position))
+                 (eql my/blame--tick (buffer-chars-modified-tick))
+                 (my/blame--wanted-p))
+      (my/blame--clear)
+      (setq my/blame--timer
+            (run-with-idle-timer my/blame-delay nil
+                                 #'my/blame--request (current-buffer))))))
+
+(define-minor-mode my/inline-blame-mode
+  "Show git blame for the current line at its end, like Zed."
+  :global t
+  (if my/inline-blame-mode
+      (add-hook 'post-command-hook #'my/blame--post-command)
+    (remove-hook 'post-command-hook #'my/blame--post-command)
+    (when (timerp my/blame--timer) (cancel-timer my/blame--timer))
+    (my/blame--clear)))
+(my/inline-blame-mode 1)
+(evil-define-key 'normal 'global (kbd ", B") #'my/inline-blame-mode)
 
 ;; terminal inside emacs, in panels like VS Code: one at the bottom, one on the right.
 ;; ", t" shows/hides all terminals (starts one at the bottom if none),
