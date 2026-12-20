@@ -56,6 +56,10 @@
 
 (use-package treemacs
  :ensure t
+ :custom
+ ;; show the .git folder too (treemacs hides it even when dotfiles are shown)
+ (treemacs-hide-dot-git-directory nil)
+ (treemacs-show-hidden-files t)
  :config
   (evil-define-key 'normal 'global
     (kbd ", n") #'treemacs-select-window
@@ -250,11 +254,22 @@ rust-analyzer another request and wait for it."
                  (car (treemacs-workspace->projects (treemacs-current-workspace))))))
     (and tp (file-name-as-directory (treemacs-project->path tp)))))
 
+(defun my/files-under (dir)
+  "Files under DIR, relative to it: dotfiles and .git/ included,
+.gitignore'd files (target/, node_modules/ ...) left out.
+rg skips .git/ even with --hidden, so it is listed in a second call."
+  (let ((default-directory dir))
+    (append (process-lines "rg" "--files" "--hidden")
+            (and (file-directory-p ".git")
+                 (process-lines "rg" "--files" "--hidden" ".git")))))
+
 (defun my/find-file-under (dir)
-  "Fuzzy-find a file anywhere under DIR (respects .gitignore inside git)."
+  "Fuzzy-find a file anywhere under DIR (hidden files included)."
   (let* ((dir (file-name-as-directory (expand-file-name dir)))
-         (pr (or (project-current nil dir) (cons 'transient dir))))
-    (project-find-file-in nil (list dir) pr)))
+         (file (completing-read (format "Find file in %s: "
+                                        (abbreviate-file-name dir))
+                                (my/files-under dir) nil t)))
+    (find-file (expand-file-name file dir))))
 
 (defun my/leave-side-window ()
   "If treemacs or another side window is selected, select the last editing window.
@@ -345,7 +360,12 @@ directory when called from treemacs."
 ;; search: ", s" in this file, ", x" across the whole project (ripgrep),
 ;; both live in the floating vertico box with a preview as you move
 (use-package consult
-  :ensure t)
+  :ensure t
+  :custom
+  ;; search dotfiles too (rg still skips .git/ and .gitignore'd files)
+  (consult-ripgrep-args
+   "rg --null --line-buffered --color=never --max-columns=1000 --path-separator /\
+   --smart-case --no-heading --with-filename --line-number --search-zip --hidden"))
 
 (defun my/search-project ()
   "Live ripgrep search across the project of the buffer you are editing."
