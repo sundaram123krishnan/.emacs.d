@@ -128,12 +128,18 @@ rust-analyzer another request and wait for it."
   (corfu-popupinfo-mode 1))
 
 (defun my/lsp-ui-peek-goto ()
-  "Open the selected peek result here if it is in this file, else in the other window."
+  "Open the selected peek result here if it is in this file, else in a new window.
+The new window is split off to the right of the current one, so every gd into
+another file opens its own window and never replaces a buffer already shown."
   (interactive)
   (let ((file (plist-get (lsp-ui-peek--get-selection) :file)))
     (if (and file buffer-file-name (file-equal-p file buffer-file-name))
         (lsp-ui-peek--goto-xref)
-      (lsp-ui-peek--goto-xref-other-window))))
+      (let ((xref (lsp-ui-peek--get-selection)))
+        (lsp-ui-peek--abort)
+        (select-window (split-window-right))
+        (balance-windows)
+        (lsp-ui-peek--goto-xref xref)))))
 
 (use-package lsp-ui
   :ensure t
