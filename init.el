@@ -614,6 +614,75 @@ review/worktree/BRANCH.json in the git directory; delete it to pick a new base."
   ;; eshell can run full-screen programs through eat too
   (eat-eshell-mode 1))
 
+;; i / a / I / A on the shell's input line start typing at evil's cursor.
+;; the shell owns the real cursor and never sees evil motions, so send it the
+;; arrow keys that bring it there; anywhere else (old output, full-screen
+;; programs) insert state just goes back to the shell's cursor.
+(defun my/eat-input-bounds (cursor)
+  "Start and end of the input line holding CURSOR, following wrapped lines."
+  (save-excursion
+    (let (beg end)
+      (goto-char cursor)
+      (while (progn (setq beg (pos-bol))
+                    (and (> beg (point-min))
+                         (get-text-property (1- beg) 'eat--t-wrap-line)))
+        (goto-char (1- beg)))
+      (goto-char cursor)
+      (while (progn (setq end (pos-eol))
+                    (and (< end (point-max))
+                         (get-text-property end 'eat--t-wrap-line)))
+        (goto-char (1+ end)))
+      ;; the screen can be padded with blanks after the input
+      (goto-char end)
+      (skip-chars-backward " " cursor)
+      (setq end (point))
+      ;; start after the prompt, when shell integration marked it
+      (goto-char cursor)
+      (while (and (> (point) beg)
+                  (not (get-text-property (1- (point)) 'eat--shell-prompt-end)))
+        (backward-char))
+      ;; starship drops those marks, so also look for a prompt symbol
+      (when (and (= (point) beg) (looking-at "[❯>$#%] ")
+                 (<= (match-end 0) cursor))
+        (goto-char (match-end 0)))
+      (cons (point) end))))
+
+(defun my/eat-count-chars (beg end)
+  "Arrow presses between BEG and END: skip wrap newlines and wide-char filler."
+  (let ((n 0))
+    (while (< beg end)
+      (unless (or (get-text-property beg 'eat--t-wrap-line)
+                  (get-text-property beg 'eat--t-invisible-space))
+        (setq n (1+ n)))
+      (setq beg (1+ beg)))
+    n))
+
+(defun my/eat-sync-cursor ()
+  "Move the shell's cursor to point when an evil insert command is used."
+  (when (and (bound-and-true-p eat-terminal)
+             (not eat--line-mode))
+    (let* ((cursor (eat-term-display-cursor eat-terminal))
+           (bounds (my/eat-input-bounds cursor))
+           (bol (save-excursion (goto-char (car bounds)) (pos-bol))))
+      (when (and (memq this-command '(evil-insert evil-append
+                                      evil-insert-line evil-append-line))
+                 (not (eat-term-in-alternative-display-p eat-terminal))
+                 (<= bol (point))
+                 (<= (point) (save-excursion (goto-char (cdr bounds)) (pos-eol))))
+        (let ((target (max (car bounds) (min (point) (cdr bounds)))))
+          (if (< target cursor)
+              (eat-term-input-event
+               eat-terminal (my/eat-count-chars target cursor) 'left)
+            (eat-term-input-event
+             eat-terminal (my/eat-count-chars cursor target) 'right))))
+      ;; follow the shell's cursor again; it moves when the shell answers
+      (funcall eat--synchronize-scroll-function
+               (eat--synchronize-scroll-windows 'force-selected)))))
+
+(add-hook 'eat-mode-hook
+          (lambda ()
+            (add-hook 'evil-insert-state-entry-hook #'my/eat-sync-cursor nil t)))
+
 (defvar-local my/eat-side nil
   "Panel this terminal lives in: bottom or right.")
 (put 'my/eat-side 'permanent-local t)
