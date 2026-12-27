@@ -110,6 +110,15 @@ rust-analyzer another request and wait for it."
   :config
   (yas-global-mode 1))
 
+;; popup look (corfu, vertico): see-through with a frosted blur behind them.
+;; try values live with M-x my/blur-play, then write the ones you like here.
+;; without neomacs' blur (0.0.23+) popups stay opaque, else the code behind
+;; shows through sharp
+(defvar my/blur-p (boundp 'neomacs-effect-backdrop-blur))
+(defvar my/blur-radius 16.0 "Blur strength behind popups, 1 to 128.")
+(defvar my/popup-alpha (if my/blur-p 70 100)
+  "Popup background opacity: 100 is solid, lower shows more blur.")
+
 ;; completion popup while typing, fed by lsp (completion-at-point)
 (use-package corfu
   :ensure t
@@ -122,8 +131,8 @@ rust-analyzer another request and wait for it."
   (corfu-cycle t)         ; wrap around at the end of the list  (corfu-popupinfo-delay '(0.3 . 0.1)) ; docs beside the popup for the selected item
   :config
   ;; popups are child frames: without this they inherit the frame's
-  ;; alpha-background (75) and the code behind shows through
-  (add-to-list 'corfu--frame-parameters '(alpha-background . 100))
+  ;; alpha-background (75)
+  (add-to-list 'corfu--frame-parameters (cons 'alpha-background my/popup-alpha))
   (global-corfu-mode 1)
   (corfu-popupinfo-mode 1))
 
@@ -155,7 +164,20 @@ another file opens its own window and never replaces a buffer already shown."
   ;; same file, else in the other window; M-RET always in this one
   ;; (the popup uses a transient map, which sits above evil, so plain define-key works)
   (define-key lsp-ui-peek-mode-map (kbd "RET") #'my/lsp-ui-peek-goto)
-  (define-key lsp-ui-peek-mode-map (kbd "M-RET") #'lsp-ui-peek--goto-xref))
+  (define-key lsp-ui-peek-mode-map (kbd "M-RET") #'lsp-ui-peek--goto-xref)
+  ;; docs popup: no line numbers (display-line-numbers is on everywhere)
+  (add-hook 'lsp-ui-doc-frame-mode-hook
+            (lambda () (setq-local display-line-numbers nil)))
+  ;; and no separator lines: neomacs draws the 1px line as a full-height bar
+  (advice-add 'lsp-ui-doc--handle-hr-lines :override #'my/lsp-ui-doc-drop-hr))
+
+(defun my/lsp-ui-doc-drop-hr ()
+  "Delete markdown separator lines; the blank lines around them stay."
+  (let ((pos (point-min)))
+    (while (setq pos (text-property-not-all pos (point-max) 'markdown-hr nil))
+      (goto-char pos)
+      (delete-region (pos-bol) (min (point-max) (1+ (pos-eol))))
+      (setq pos (point)))))
 
 
 (use-package rust-mode
@@ -243,8 +265,8 @@ another file opens its own window and never replaces a buffer already shown."
   :ensure t
   :after vertico
   :custom
-  ;; child frame: opaque, like the corfu popup (else it inherits alpha 75)
-  (vertico-posframe-parameters '((alpha-background . 100)))
+  ;; child frame: same opacity as the corfu popup (else it inherits alpha 75)
+  (vertico-posframe-parameters (list (cons 'alpha-background my/popup-alpha)))
   ;; default size is 62% of the frame wide and vertico-count + 1 rows tall
   (vertico-count 15)
   (vertico-posframe-size-function
@@ -982,6 +1004,74 @@ The other terminals keep running while hidden."
 
 ;; Transparent background (text stays opaque)
 (add-to-list 'default-frame-alist '(alpha-background . 75))
+
+;; neomacs effects (0.0.23+): popups get blur.  Window animations stay off:
+;; on a dark theme splits open and close with a grey flash
+(defun my/blur-set (prop value)
+  "Set PROP of neomacs' blur effect to VALUE, keeping its other settings."
+  (customize-set-variable
+   'neomacs-effect-backdrop-blur
+   (plist-put (copy-sequence neomacs-effect-backdrop-blur) prop value)))
+
+(when my/blur-p
+  (neomacs-backdrop-blur-mode 1)
+  (my/blur-set :radius my/blur-radius)
+  ;; the default 10% white tint turns a dark theme grey
+  (my/blur-set :tint-opacity 0.0)
+  (my/blur-set :mode-line nil))
+
+(defun my/blur-play ()
+  "Tune the popup blur live, with a sample popup over the current buffer."
+  (interactive)
+  (unless my/blur-p (user-error "This Emacs has no backdrop blur"))
+  (require 'posframe)
+  (let ((buf " *blur-play*") (key nil))
+    (unwind-protect
+        (while (not (memq key '(?q ?\e)))
+          (let ((fx neomacs-effect-backdrop-blur))
+            (posframe-show
+             buf
+             :string (format "
+  + / -   blur radius      %d
+  ] / [   popup opacity    %d
+  s / S   saturation       %.1f
+  i       blur other splits  %s
+  b       blur on/off      %s
+  q       done
+"
+                             (plist-get fx :radius) my/popup-alpha
+                             (plist-get fx :saturation)
+                             (if (plist-get fx :inactive-windows) "on" "off")
+                             (if (plist-get fx :enabled) "on" "off"))
+             :poshandler #'posframe-poshandler-frame-center
+             :min-width 40 :border-width 1 :border-color "gray50"
+             :override-parameters (list (cons 'alpha-background my/popup-alpha)))
+            ;; popups that already exist follow too
+            (dolist (f (frame-list))
+              (when (frame-parameter f 'parent-frame)
+                (set-frame-parameter f 'alpha-background my/popup-alpha)))
+            (setq key (read-key))
+            (cond
+             ((memq key '(?+ ?=))
+              (my/blur-set :radius (min 128.0 (+ (plist-get fx :radius) 4.0))))
+             ((eq key ?-)
+              (my/blur-set :radius (max 1.0 (- (plist-get fx :radius) 4.0))))
+             ((eq key ?\]) (setq my/popup-alpha (min 100 (+ my/popup-alpha 5))))
+             ((eq key ?\[) (setq my/popup-alpha (max 0 (- my/popup-alpha 5))))
+             ((eq key ?s)
+              (my/blur-set :saturation (min 3.0 (+ (plist-get fx :saturation) 0.2))))
+             ((eq key ?S)
+              (my/blur-set :saturation (max 0.0 (- (plist-get fx :saturation) 0.2))))
+             ((eq key ?i)
+              (my/blur-set :inactive-windows (not (plist-get fx :inactive-windows))))
+             ((eq key ?b)
+              (neomacs-backdrop-blur-mode (if (plist-get fx :enabled) -1 1))))))
+      (posframe-delete buf))
+    ;; new popups in this session use the chosen opacity
+    (setf (alist-get 'alpha-background corfu--frame-parameters) my/popup-alpha
+          (alist-get 'alpha-background vertico-posframe-parameters) my/popup-alpha)
+    (message "To keep: my/blur-radius %.1f, my/popup-alpha %d"
+             (plist-get neomacs-effect-backdrop-blur :radius) my/popup-alpha)))
 
 ;; tells minimal-emacs.d early-init.el that init.el loaded fully
 (setq minimal-emacs--success t)
