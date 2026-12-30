@@ -74,8 +74,8 @@
   :hook (python-mode . (lambda ()
                           (require 'lsp-pyright)
 			  (prettify-symbols-mode 1)
-			  ))
-  )  ; or lsp-deferr
+			  (lsp-deferred)))  ; start the server once the buffer is visible
+  )
 
 (defun my/lsp-completion-styles ()
   "In lsp buffers, complete only with lsp-mode's own `lsp-passthrough' style.
