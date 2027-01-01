@@ -103,6 +103,48 @@ rust-analyzer another request and wait for it."
   (setq read-process-output-max (* 1024 1024))
   )
 
+;; rust-glancer: lightweight rust server, used instead of rust-analyzer.
+;; to go back: (setq lsp-disabled-clients '(rust-glancer)) and restart
+(defun my/rust-glancer-refresh-hints (workspace _params)
+  "Ask again for inlay hints in the visible buffers of WORKSPACE.
+Runs when the server is ready and when it says the types changed."
+  (dolist (buf (lsp--workspace-buffers workspace))
+    (when-let* (((buffer-live-p buf))
+                (win (get-buffer-window buf 'visible)))
+      (with-selected-window win
+        (when (bound-and-true-p lsp-inlay-hints-mode)
+          (lsp--update-inlay-hints)))))
+  nil)
+
+(defun my/rust-glancer-status (workspace params)
+  "Get the first inlay hints once the server has loaded WORKSPACE.
+PARAMS has its :state, such as indexing or ready."
+  (when (equal (plist-get params :state) "ready")
+    (my/rust-glancer-refresh-hints workspace params)))
+
+(defun my/rust-glancer-starting-p (_format &rest args)
+  "Non-nil if ARGS is rust-glancer saying it is still loading a file.
+lsp-mode asks for things right after opening it, a bit too early."
+  (and (stringp (car args))
+       (string-search "analysis route is still being resolved" (car args))))
+
+(with-eval-after-load 'lsp-mode
+  (lsp-register-client
+   (make-lsp-client
+    :new-connection (lsp-stdio-connection '("rust-glancer" "lsp"))
+    :activation-fn (lsp-activate-on "rust")
+    :priority 2                         ; rust-analyzer has 1, highest wins
+    ;; cargo errors are off by default in rust-glancer
+    :initialization-options '(:diagnostics (:onSave t :command "check"))
+    :library-folders-fn
+    (lambda (_) '("~/.cargo/registry/src" "~/.cargo/git" "/usr/lib/rustlib/src"))
+    ;; lsp-mode doesn't know these two messages
+    :notification-handlers (ht ("rust-glancer/activeWorkspaceChanged" #'my/rust-glancer-status))
+    :request-handlers (ht ("workspace/inlayHint/refresh" #'my/rust-glancer-refresh-hints))
+    :server-id 'rust-glancer))
+  ;; don't show that message
+  (advice-add 'lsp--warn :before-until #'my/rust-glancer-starting-p))
+
 ;; snippet engine: lets lsp servers send completions with placeholders
 ;; (fn args, postfix .match/.if, struct fields); no snippet collection needed
 (use-package yasnippet
